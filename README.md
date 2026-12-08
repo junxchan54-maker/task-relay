@@ -1,4 +1,4 @@
-# dotasks
+# task-relay
 
 面向**长工期任务**的文件化任务管理 Skill：让 Agent 在任何一次新会话里都能在 30 秒内恢复到上次的现场，不出现断点、不丢失上下文。
 
@@ -10,7 +10,7 @@
 - 新会话不知道从哪继续，用户被迫反复复述背景
 - 并发写入撞 id、日志漏写、隐私信息被原样落盘
 
-dotasks 用三个纯文本文件解决它：**任务状态** + **进展事件流** + **阶段快照**。
+task-relay 用三个纯文本文件解决它：**任务状态** + **进展事件流** + **阶段快照**。
 
 ## 三类文件
 
@@ -23,7 +23,7 @@ dotasks 用三个纯文本文件解决它：**任务状态** + **进展事件流
 目录结构：
 
 ```
-.dotasks/
+.task-relay/
 ├── tasks.jsonl
 ├── progress.jsonl
 ├── checkpoints/
@@ -80,7 +80,7 @@ dotasks 用三个纯文本文件解决它：**任务状态** + **进展事件流
 
 ```bash
 # 用户级（所有项目可用）
-cp -r dotasks ~/.workbuddy/skills/dotasks
+cp -r task-relay ~/.workbuddy/skills/task-relay
 ```
 
 ## 快速上手
