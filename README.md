@@ -1,3 +1,9 @@
+---
+name: task-relay
+description: 面向长工期跨会话任务的文件化任务管理技能。当用户需要在新会话中恢复上次工作现场（"继续上次的任务"）、记录待办任务、更新任务状态、追加进展日志、创建阶段快照（checkpoint）、归档已完成任务或回顾进展时使用。通过 tasks.jsonl（任务状态）、progress.jsonl（进展事件流）与 checkpoints/（阶段快照）三类文件维护任务状态与执行上下文，实现断点续接。
+agent_created: true
+---
+
 # task-relay
 
 面向**长工期任务**的文件化任务管理 Skill：让 Agent 在任何一次新会话里都能在 30 秒内恢复到上次的现场，不出现断点、不丢失上下文。
@@ -76,12 +82,23 @@ task-relay 用三个纯文本文件解决它：**任务状态** + **进展事件
 
 ## 安装
 
-把本目录放到 skill 目录下即可，例如：
+本 Skill 遵循通用的 Agent Skills 目录约定：只要把**包含 `SKILL.md` 的 skill 目录**放进目标 Agent 的 skills 目录即可，与具体平台无关。
+
+通用步骤：
+
+1. 确保本文件名叫 `SKILL.md`（若下载后是 `task-relay-skill.md`，先重命名）。
+2. 把它放进一个同名目录 `task-relay/`，结构为 `task-relay/SKILL.md`。
+3. 将该目录复制到目标 Agent 的 skills 目录。两种作用域按需选择：
+   - **用户级**（所有项目可用）：放到 Agent 家目录下的全局 skills 目录。
+   - **项目级**（仅当前项目、可随仓库共享）：放到项目根目录下的 skills 目录，如 `.workbuddy/skills/` 或 `<项目>/.claude/skills/`。
 
 ```bash
-# 用户级（所有项目可用）
-cp -r task-relay ~/.workbuddy/skills/task-relay
+# 以常见的用户级路径为例（把 ~ 换成对应 Agent 的家目录 skills 路径）
+mkdir -p ~/skills
+cp -r task-relay ~/skills/task-relay
 ```
+
+> 不同 Agent 的 skills 目录位置不同（例如用户级全局目录、项目级 `.workbuddy/skills/`、`.claude/skills/` 等）。上面命令中的路径仅作示例，请替换为目标 Agent 实际使用的 skills 目录。判断标准只有一个：该目录下的 `SKILL.md` 能被 Agent 在会话中自动发现。
 
 ## 快速上手
 
