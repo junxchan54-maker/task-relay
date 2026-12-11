@@ -1,18 +1,18 @@
 ---
-name: "dotasks"
-description: "面向长工期任务的文件化任务管理：任务状态 + 进展事件流 + 阶段快照，支持跨 session 断点续接与隐私脱敏。触发词：记件事、待办、列一下任务、继续上次的任务"
+name: task-relay
+description: 面向长工期跨会话任务的文件化任务管理技能。当用户需要在新会话中恢复上次工作现场（"继续上次的任务"）、记录待办任务、更新任务状态、追加进展日志、创建阶段快照（checkpoint）、归档已完成任务或回顾进展时使用。通过 tasks.jsonl（任务状态）、progress.jsonl（进展事件流）与 checkpoints/（阶段快照）三类文件维护任务状态与执行上下文，实现断点续接。
+agent_created: true
 allowed-tools:
   - read
   - write
   - edit
-  - exec
 ---
 
-# dotasks — 长任务断点续接 · 文件化任务管理
+# task-relay — 长任务断点续接 · 文件化任务管理
 
-**核心思路：Agent 直接用 read/write/edit 操作 JSON Lines 文件，不依赖外部脚本。**
+**核心思路：Agent 直接用 read/write/edit 操作 JSON Lines 文件，不依赖外部脚本。**&#8203;
 
-**目标不是"记待办"，而是任何一次新 session 都能在 30 秒内恢复到上次的现场。**
+**目标不是"记待办"，而是任何一次新 session 都能在 30 秒内恢复到上次的现场。**&#8203;
 
 三类文件各司其职：
 
@@ -28,28 +28,29 @@ allowed-tools:
 
 | 范围 | 路径 |
 |------|------|
-| 全局（默认） | `~/.dotasks/` |
-| 项目级 | `<git-root>/.dotasks/` |
+| 全局（默认） | `~/.task-relay/` |
+| 项目级 | `<git-root>/.task-relay/` |
 
 **优先级规则（必须先判断，不要两边都写）：**
 
 1. 用户显式指定了范围 → 用用户指定的
-2. 当前目录在 git 仓库内**且** `<git-root>/.dotasks/` 已存在 → 用项目级
-3. 其他情况 → 用全局 `~/.dotasks/`
+2. 当前目录在 git 仓库内**且** `<git-root>/.task-relay/` 已存在 → 用项目级
+3. 其他情况 → 用全局 `~/.task-relay/`
 
 **首次创建规则：**
 
 - 项目级首次创建 → 在该目录写 `.gitignore`（内容 `*`），避免任务数据被提交进业务仓库
-- 全局 `~/.dotasks/` 本身不在任何仓库内 → **不需要** `.gitignore`
+- 全局 `~/.task-relay/` 本身不在任何仓库内 → **不需要** `.gitignore`
 - 目录默认结构：
 
 ```
-.dotasks/
+.task-relay/
 ├── tasks.jsonl
 ├── progress.jsonl
 ├── checkpoints/
 │   └── 20260608T160000-cp01.json
-└── archive.jsonl          # 清理时归档，不物理删除
+├── archive.jsonl          # 清理时归档，不物理删除
+└── .backup/               # 覆写前备份
 ```
 
 **时间戳获取：** 必须用系统命令取真实时间，禁止手写/推算。
@@ -126,7 +127,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 | `ts` | 是 | ISO-8601 UTC |
 | `task` | 否 | 关联任务 id（整体进展可省略） |
 | `event` | 是 | `progress` / `decision` / `blocked` / `unblocked` / `note` |
-| `summary` | 是 | 一句话说明。**决策类必须写"为什么"，不只写"做了什么"** |
+| `summary` | 是 | 一句话说明。**决策类必须写"为什么"，不只写"做了什么"**&#8203; |
 | `refs` | 否 | 相关文件/链接/commit |
 | `redacted` | 是 | 是否触发过脱敏 |
 
@@ -162,7 +163,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 触发："继续上次的任务"/"上次做到哪了"/"接着干"/新 session 开工时主动执行
 ```
 
-1. 按第 1 节优先级定位 `.dotasks/`
+1. 按第 1 节优先级定位 `.task-relay/`
 2. 不存在 → 说明这是首次，直接问用户要做什么
 3. 存在 → 依次读取：
    - `tasks.jsonl` → 筛出 `pending` / `in_progress` / `blocked`
@@ -180,7 +181,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 **受阻**
 - 🔴 无
 
-**待办（未开工）**
+**待办（未开工）**&#8203;
 - 🔲 ...
 
 **关键决策**：选定 tokio（原因：团队已有经验）
@@ -255,7 +256,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 ```
 
 1. 读 `tasks.jsonl`，按 id 精确匹配；只有 id 匹配不到时才用内容模糊匹配，且**必须回显匹配到的那一行让用户确认**
-2. **改单行用 `edit`，`old_string` 必须包含该行完整内容**（含 id），确保唯一；若同一行内容出现多次，改为"读全文 → 改目标行 → 覆写"并先备份到 `.dotasks/.backup/`
+2. **改单行用 `edit`，`old_string` 必须包含该行完整内容**（含 id），确保唯一；若同一行内容出现多次，改为"读全文 → 改目标行 → 覆写"并先备份到 `.task-relay/.backup/`
 3. 状态变更**必须**同步追加一条 `progress.jsonl` 事件，说明变更原因
 4. `done` / `cancelled` 必须写 `resolved`；回退终态必须删除 `resolved` 并说明原因
 
@@ -281,7 +282,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 2. **展示**将被动到的全部任务（id + 内容 + 完成时间），请求确认
 3. 确认后：
    - 把待移除行**追加**进 `archive.jsonl`（带归档时间戳），**不物理删除**
-   - 从 `tasks.jsonl` 移除这些行（此为唯一全量覆写场景，覆写前备份到 `.dotasks/.backup/`）
+   - 从 `tasks.jsonl` 移除这些行（此为唯一全量覆写场景，覆写前备份到 `.task-relay/.backup/`）
 4. 回复：归档条数 + archive 文件位置
 5. 恢复入口：`"看归档"` → 读 `archive.jsonl`
 
@@ -315,13 +316,13 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 
 | 场景 | 用哪个 | 说明 |
 |------|--------|------|
-| 单次 session 内的临时步骤拆分 | 平台内置任务工具 | 会话结束即失效，**不要**写入 dotasks |
-| 需要跨 session 存活的长期任务 | dotasks `tasks.jsonl` | 只写一次，不要两边都写 |
+| 单次 session 内的临时步骤拆分 | 平台内置任务工具 | 会话结束即失效，**不要**写入 task-relay |
+| 需要跨 session 存活的长期任务 | task-relay `tasks.jsonl` | 只写一次，不要两边都写 |
 | 长期事实、用户偏好、项目约定 | 平台 MEMORY | 与任务状态无关的稳定信息 |
-| 任务进展、决策、阶段现场 | dotasks `progress.jsonl` + `checkpoints/` | 会随任务推进变化的动态信息 |
-| 每日工作总结 | 平台记忆日志 | dotasks 的 progress 是任务粒度，不是日记 |
+| 任务进展、决策、阶段现场 | task-relay `progress.jsonl` + `checkpoints/` | 会随任务推进变化的动态信息 |
+| 每日工作总结 | 平台记忆日志 | task-relay 的 progress 是任务粒度，不是日记 |
 
-**判定口径：会随任务推进而失效/变化的信息 → dotasks；稳定不变的信息 → MEMORY。**
+**判定口径：会随任务推进而失效/变化的信息 → task-relay；稳定不变的信息 → MEMORY。**&#8203;
 
 ---
 
@@ -378,7 +379,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 
 - 日常闲聊里出现"任务""待办"等词，但**没有**明确指向本系统的操作意图 → 不读写任何文件
 - 用户只是询问某个概念 → 纯回答
-- 单次会话内的临时步骤规划 → 用平台内置任务工具，不写 dotasks
+- 单次会话内的临时步骤规划 → 用平台内置任务工具，不写 task-relay
 
 ---
 
@@ -391,11 +392,11 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 5. **id 用时间戳+随机后缀**，不用 max+1；生成后校验唯一。
 6. **`resolved` 与 `status` 必须一致**：终态必有、非终态必无。
 7. **归档不删除**，写入 `archive.jsonl`。
-8. **删除/归档前必须展示待操作清单并获得确认。**
+8. **删除/归档前必须展示待操作清单并获得确认。**&#8203;
 9. **每次 resume / checkpoint 必须给出 `next_step`**——没有下一步的动作不算完成一次交接。
-10. **无明确意图时不读写任务文件。**
-11. **不重复记账**：会话内临时步骤用平台任务工具，跨会话长期任务才用 dotasks。
-12. **无法判断是否敏感时，先问用户。**
+10. **无明确意图时不读写任务文件。**&#8203;
+11. **不重复记账**：会话内临时步骤用平台任务工具，跨会话长期任务才用 task-relay。
+12. **无法判断是否敏感时，先问用户。**&#8203;
 
 ---
 
@@ -403,13 +404,9 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 
 ```bash
 # 1. 建目录（项目级示例）
-mkdir -p .dotasks/checkpoints .dotasks/.backup
-printf '*\n' > .dotasks/.gitignore
+mkdir -p .task-relay/checkpoints .task-relay/.backup
+printf '*\n' > .task-relay/.gitignore
 
 # 2. 取当前时间
 date -u +"%Y-%m-%dT%H:%M:%SZ"
 ```
-
-然后告诉 Agent：`记件事：把 XX 模块的迁移方案定下来` → 它会写第一行任务；
-干一段后说 `存个档` → 生成第一个 checkpoint；
-下次新会话说 `继续上次的任务` → 自动恢复现场。
