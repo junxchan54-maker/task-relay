@@ -106,13 +106,13 @@ task-relay/
 方式一，Git 用户级安装（推荐）：
 
 ```bash
-git clone https://github.com/junxchan54-maker/task-relay.git ~/.workbuddy/skills/task-relay
+git clone https://github.com/junxchan54-maker/task-relay.git ~/.Agent目录/skills/task-relay
 ```
 
-方式二，下载本仓库的 zip，解压后把整个 `task-relay/` 目录放进 `~/.workbuddy/skills/`：
+方式二，下载本仓库的 zip，解压后把整个 `task-relay/` 目录放进 `~/.Agent目录/skills/`：
 
 ```
-~/.workbuddy/skills/
+~/.Agent目录/skills/
 └── task-relay/
     ├── SKILL.md
     ├── README.md
