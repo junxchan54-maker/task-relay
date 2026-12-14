@@ -1,6 +1,6 @@
 ---
 name: task-relay
-description: 面向长工期跨会话任务的文件化任务管理技能。当用户需要在新会话中恢复上次工作现场（"继续上次的任务"）、记录待办任务、更新任务状态、追加进展日志、创建阶段快照（checkpoint）、归档已完成任务或回顾进展时使用。通过 tasks.jsonl（任务状态）、progress.jsonl（进展事件流）与 checkpoints/（阶段快照）三类文件维护任务状态与执行上下文，实现断点续接。
+description: 面向长工期跨会话任务的文件化任务管理技能。当用户需要在新会话中恢复上次工作现场（"继续上次的任务"）、记录待办任务、更新任务状态、追加进展日志、创建阶段快照（checkpoint）、归档已完成任务或回顾进展时使用。通过 tasks.jsonl（任务状态）、progress.jsonl（进展事件流）与 checkpoints/（阶段快照）三类文件维护任务状态与执行上下文，实现断点续接。仅用于需跨 session 存活的长期任务；单次会话内的临时步骤拆分、稳定不变的事实与偏好不属于本技能职责，应分别交由平台内置任务工具与 MEMORY 处理。
 agent_created: true
 allowed-tools:
   - read
@@ -10,7 +10,7 @@ allowed-tools:
 
 # task-relay — 长任务断点续接 · 文件化任务管理
 
-**核心思路：Agent 直接用 read/write/edit 操作 JSON Lines 文件，不依赖外部脚本。**&#8203;
+**核心思路：Agent 直接用 read/write/edit 操作 JSON Lines 文件，不依赖外部脚本；exec 仅用于执行 date 取真实时间戳（见第 1 节）。**&#82;
 
 **目标不是"记待办"，而是任何一次新 session 都能在 30 秒内恢复到上次的现场。**&#8203;
 
@@ -62,96 +62,21 @@ date +"%Y%m%d"                          # 文件名日期用这个
 
 ---
 
-## 2. 数据结构
+## 2. 数据结构（骨架）
 
 ### 2.1 tasks.jsonl
 
+三类文件的职责与写入方式见开头表格。仅在组装或校验一行数据、生成 id、判断状态流转时，按需加载 references/data-schema.md（完整字段表、JSON 示例、ID 规则、状态流转图）。日常 resume / 列任务不必读。
+
+不加载参考文件也必须遵守的硬约束：
+
 每行一个 JSON 对象，追加写入：
-
-```jsonl
-{"schema":1,"id":"20260608T160000-a3f1","content":"调研 Rust 异步模型","status":"pending","tag":"dev","priority":"P1","parent":null,"depends_on":[],"created":"2026-06-08T08:00:00Z"}
-{"schema":1,"id":"20260608T160500-b7c2","content":"修 bug #1423","status":"done","tag":"fix","priority":"P0","parent":null,"depends_on":["20260608T160000-a3f1"],"created":"2026-06-08T08:05:00Z","resolved":"2026-06-08T09:00:00Z"}
-```
-
-| 字段 | 必要 | 说明 |
-|------|------|------|
-| `schema` | 是 | 结构版本号，当前 `1`。用于后续兼容迁移 |
-| `id` | 是 | 见下方 ID 规则 |
-| `content` | 是 | 任务内容（**写入前必须脱敏**，见第 6 节） |
-| `status` | 是 | `pending` / `in_progress` / `blocked` / `done` / `idea` / `cancelled` |
-| `tag` | 否 | 分类标签 |
-| `priority` | 否 | `P0` / `P1` / `P2`，默认 `P2` |
-| `parent` | 否 | 父任务 id，用于拆解子任务 |
-| `depends_on` | 否 | 依赖的任务 id 数组 |
-| `created` | 是 | ISO-8601 UTC 时间戳 |
-| `resolved` | 否 | 进入 `done` / `cancelled` 时写入 |
-
-**ID 规则（替换原来的 max+1，避免并发撞号）：**
-
-```
-id = <UTC时间戳紧凑格式>-<4位随机十六进制>
-例：20260608T160000-a3f1
-```
-
-生成后必须 `read` 文件确认该 id 未出现；若重复则重新随机一次。
-
-**状态流转规则：**
-
-```
-idea ──升级──> pending
-pending ──开工──> in_progress
-pending/in_progress ──受阻──> blocked
-blocked ──解除──> in_progress
-in_progress ──完成──> done
-任意状态 ──放弃──> cancelled
-
-done / cancelled 为终态。若需回退，必须显式说明原因，
-并同时清空 resolved 字段。
-```
-
-- 写入 `done` 或 `cancelled` 时**必须**同步写 `resolved`
-- `status != done/cancelled` 时**不得**存在 `resolved` 字段
-
-### 2.2 progress.jsonl（新增 · 核心）
-
-每行一个事件，**只追加，永不修改**。这是断点续接的主依据。
-
-```jsonl
-{"schema":1,"ts":"2026-06-11T03:30:00Z","task":"20260608T160000-a3f1","event":"decision","summary":"选定 tokio 而非 async-std，因为团队已有 tokio 经验","refs":["docs/adr-001.md"],"redacted":false}
-{"schema":1,"ts":"2026-06-11T05:10:00Z","task":"20260608T160000-a3f1","event":"blocked","summary":"缺 staging 环境的 Redis 权限，等运维开通","redacted":false}
-{"schema":1,"ts":"2026-06-11T07:45:00Z","task":"20260608T160000-a3f1","event":"progress","summary":"完成连接池封装，单测 12/12 通过","redacted":false}
-```
-
-| 字段 | 必要 | 说明 |
-|------|------|------|
-| `ts` | 是 | ISO-8601 UTC |
-| `task` | 否 | 关联任务 id（整体进展可省略） |
-| `event` | 是 | `progress` / `decision` / `blocked` / `unblocked` / `note` |
-| `summary` | 是 | 一句话说明。**决策类必须写"为什么"，不只写"做了什么"**&#8203; |
-| `refs` | 否 | 相关文件/链接/commit |
-| `redacted` | 是 | 是否触发过脱敏 |
-
-### 2.3 checkpoints/<ts>-<seq>.json（新增 · 核心）
-
-阶段性完整现场快照，一个文件 = 一刻现场。**只在显式 checkpoint 时写**（不依赖 agentTurn 钩子）。
-
-```json
-{
-  "schema": 1,
-  "cp_id": "20260611T080000-cp01",
-  "ts": "2026-06-11T08:00:00Z",
-  "active_tasks": ["20260608T160000-a3f1"],
-  "done_since_last": ["20260608T160500-b7c2"],
-  "progress": "异步模型调研完成，连接池封装已完成并过单测",
-  "decisions": ["选定 tokio"],
-  "blockers": ["staging Redis 权限待开通"],
-  "artifacts": ["src/pool.rs", "docs/adr-001.md"],
-  "next_step": "接入 pipeline 并补集成测试",
-  "open_questions": ["QPS 上限是否需要压测？"]
-}
-```
-
-字段说明：`next_step` 是**给下一次 session 的行动指令**，不可为空。
+- 所有行都带 schema: 1
+- id 用时间戳+随机后缀，生成后 read 校验唯一
+- status 取值 idea / pending / in_progress / blocked / done / cancelled；event 取值 progress / decision / blocked / unblocked / note
+- progress.jsonl 每行一个事件，纯追加永不修改；summary 决策类必须写"为什么"
+- checkpoints/<ts>-<seq>.json 每次新增一个文件，next_step 不可为空
+- resolved 与 status 必须一致：终态必有、非终态必无
 
 ---
 
@@ -169,7 +94,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
    - `tasks.jsonl` → 筛出 `pending` / `in_progress` / `blocked`
    - `progress.jsonl` → 取最后 20 条（跨多次 session 的近期上下文）
    - `checkpoints/` → 取**最新的一个**文件
-4. 输出一段**现场摘要**（固定模板，见 3.7），格式如下：
+4. 输出一段**现场摘要**（固定模板，见下方），格式如下：
 
 ```markdown
 ## 上次做到哪了（截至 2026-06-11 08:00 UTC）
@@ -192,7 +117,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 要接着做哪一项？（默认：继续 20260608T160000-a3f1 的下一步）
 ```
 
-5. **不要**在用户确认前自行开工改代码
+5. **不要在用户确认前自行开工改代码
 
 ### 3.2 添加任务
 
@@ -213,7 +138,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 ### 3.3 列出任务
 
 ```
-触发："列一下任务"/"我的待办"/"看看任务"
+触发："列一下任务"/"我的待办"/"看看任务"/"继续任务"
 ```
 
 1. 读 `tasks.jsonl`
@@ -267,7 +192,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 ```
 
 1. 读 `tasks.jsonl` + `progress.jsonl` 尾部
-2. 按 2.3 的字段组装，`next_step` 必填
+2. 按需加载 references/data-schema.md，按其中 checkpoint 字段组装，`next_step` 必填
 3. **新增**一个 `checkpoints/<ts>-<seq>.json` 文件（绝不覆盖旧快照）
 4. 同时在 `progress.jsonl` 追加一条 `note` 事件指向该 cp
 5. 回复：本次快照摘要 + 下一次 resume 将读到什么
@@ -332,30 +257,13 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 
 ### 6.1 覆盖范围
 
-`tasks.jsonl` · `progress.jsonl` · `checkpoints/*.json` · `archive.jsonl` —— 全部。
+tasks.jsonl · progress.jsonl · checkpoints/*.json · archive.jsonl 全部，其中 tasks.jsonl 的 content 是最高风险位置。
 
-### 6.2 规则（按序应用）
+写入文本前按需加载 references/privacy-redaction.md，按序应用其中的正则规则与 PII 清单。不加载时也必须遵守两条原则：
+- 只替换命中的敏感片段，其余内容完整保留；命中 ≥2 类时标记 redacted: true
+- 禁止"缩减超 50% 就整条替换"的错误做法；无法确定是否敏感时先问用户，不要写入
 
-1. **键值类**：匹配 `(password|passwd|api[_-]?key|secret|private[_-]?key|auth[_-]?token|access[_-]?token|bearer|credential)` 后紧跟的 `=`/`:`/空白 后的值 → 值替换为 `***`
-   - 例：`api_key=sk-abc123...` → `api_key=***`
-   - `Bearer eyJhbGci...` → `Bearer ***`
-2. **中国大陆高频 PII**（补齐，原方案缺失）：
-   - 手机号 `1[3-9]\d{9}` → `138****5678`（留前 3 后 4）
-   - 身份证 `\d{17}[\dXx]` → `110101********1234`（留前 6 后 4）
-   - 银行卡 `\d{16,19}` → 留前 4 后 4
-   - 邮箱 → 用户名部分首尾各留 1 位，中间 `***`
-   - 统一社会信用代码 `[0-9A-HJ-NPQRTUWXY]{18}` → 留前 4 后 4
-3. **通用兜底**：连续 ≥32 位无空格的字母数字混合串（疑似 token/hash）→ 留前 6 后 4，中间 `***`
-4. **显式声明**：若同一条内容中同时命中 ≥2 类敏感项，标记 `redacted: true`
-
-### 6.3 禁止的旧逻辑
-
-- ❌ **不要**用"脱敏后缩减超过 50% 就整条替换为 `[PRIVACY_FILTERED]`"——字符缩减比例与隐私强度无关，含大量编号的正常内容会被误杀。
-- ✅ 正确做法：**只替换命中的敏感片段**，其余内容完整保留；实在无法判断时，向用户确认而不是整条丢弃。
-
-### 6.4 兜底原则
-
-脱敏是**不确定过程**。当 Agent 无法确定某段是否敏感时，宁可先问用户，也不要写入。
+异常处理统一见第 9 节。
 
 ---
 
@@ -386,7 +294,7 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 ## 8. 规则
 
 1. **`progress.jsonl` 纯追加，永不修改**——这是断点续接的基石。
-2. **`tasks.jsonl` 以追加为主**；单行改动用 `edit`（`old_string` 含完整行+id 保证唯一），全量覆写仅限归档且必须先备份。
+2. **1. tasks.jsonl 以追加为主：追加用"read 全文 → 末尾拼接 → 覆写"（write 无 append 模式），单行改动用 edit（old_string 含完整行+id 保证唯一），移除行的全量覆写仅限归档且必须先备份。
 3. **任何写入前先脱敏**，覆盖全部文件，尤其 `content`。
 4. **时间戳必须用系统命令获取**，禁止手写或推算。
 5. **id 用时间戳+随机后缀**，不用 max+1；生成后校验唯一。
@@ -397,10 +305,52 @@ done / cancelled 为终态。若需回退，必须显式说明原因，
 10. **无明确意图时不读写任务文件。**&#8203;
 11. **不重复记账**：会话内临时步骤用平台任务工具，跨会话长期任务才用 task-relay。
 12. **无法判断是否敏感时，先问用户。**&#8203;
+13. 异常按第 9 节处理：坏行跳过不修改、必填项缺失先确认、未知 schema 停止写入、覆写后自检。
 
 ---
 
-## 9. 最小可用示例（首次使用）
+## 9. 异常处理与容错
+
+以下约定优先于正常流程；遇到异常时不得静默跳过、不得猜测写入。
+
+9.1 读到非法 JSON 行 / 文件损坏
+
+- 逐行解析；无法解析的行跳过但不修改文件，并在输出中报告"已跳过 N 行坏数据"及其行号
+- progress.jsonl 是"纯追加、永不修改"的：坏行只跳过、不修复、不删除；resume 取"最后 20 条"时按可解析的行取，并在现场摘要里注明有坏行
+- checkpoints/ 中某个 JSON 损坏 → 跳过该文件，取次新的一个；全部损坏则按无 checkpoint 处理并告知用户
+- tasks.jsonl 出现坏行 → 报告用户，询问是否清理；清理属于全量覆写，必须先备份到 .task-relay/.backup/
+
+9.2 缺参数 / 必填字段为空
+
+- next_step 无法确定 → 向用户确认后再写 checkpoint，不写"待定"等占位值、不留空
+- content / summary 为空或无法确定 → 向用户追问，不构造占位行
+- 任务标识不明（用户只说"做完了"没说是哪个）→ 按 3.5 回显候选让用户确认，不默认匹配
+- 定位不到 .task-relay/ → 按 3.1 视为首次，问用户要做什么
+
+9.3 未知 schema 版本
+
+- 读到 schema != 1 或出现不认识的字段 → 停止写入，报告"数据格式版本不匹配"并展示原始行，请用户确认
+- 不猜测式解析、不就地升级/改写旧格式数据
+
+9.4 写入后自检
+
+任何 write 覆写（含追加拼接覆写、归档移除）之后，必须 read 回来确认：
+
+1. 每行/每文件可被 JSON 解析
+2. 行数符合预期（追加 +1；归档 -N；单行改动总数不变）
+3. 目标新行内容完整、未被截断
+自检失败 → 从 .task-relay/.backup/ 恢复并报告用户，不做第二次猜测写入。
+
+9.5 异常时的输出
+
+统一用以下简短格式，不套正常模板：
+
+⚠️ 异常：<类型>
+影响：<文件 / 行号 / 条数>
+已采取：<跳过 / 备份 / 恢复 / 停止写入>
+需要你：<确认项，或"无需操作">
+
+## 10. 最小可用示例（首次使用）
 
 ```bash
 # 1. 建目录（项目级示例）
